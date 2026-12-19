@@ -1,6 +1,6 @@
 # vboot：EFI/ISO 分区强绑定解耦 —— 现状分析与自动识别设计
 
-- 版本：v0.1（分析稿）
+- 版本：v0.2（分析稿；§6/§7 已实现并实测，见 §12 实现状态）
 - 日期：2026-12-19
 - 基准：vboot 仓库 vendored 源码（= ventoy 1.1.12）+ 上游 ventoy GitHub（master = 1.1.19）
 - 上游获取路径：`https://github.com/ventoy/Ventoy`（浅克隆于 `/tmp/ventoy-upstream`，
@@ -155,6 +155,7 @@ vt_load_part_table $vtoydev         # ★ 触发 C 层官方设备强校验
 | `ventoy_cmd.c:476-490` `ventoy_get_vtoy_partsize` + `g_ventoy_disk_part_size[2]`（5115） | 只缓存 P1/P2 大小 | `ventoy_unix.c:1050` 把 `part1_size` 填进注入内核的 `ventoy_image_desc`，OS 侧据此重建 ext 分区认识 |
 | `ventoy_cmd.c:3050-3074` `ventoy_get_disk_guid`；`ventoy_unix.c:1051-1052`、`ventoy_cmd.c:3211/3246`、`ventoy_windows.c` 同类 | 盘 GUID/签名取自 MBR BootCode 0x180/0x1B8（Ventoy2Disk 写入的盘签名） | OS 侧（dracut `ventoy` 脚本 / Windows 驱动）引导后按 盘签名+分区ID+路径 重定位 ISO——字段本身是"运行时从实际 ISO 文件所在盘派生"的，**不换协议**，只要继续填真实 ISO 盘数据即可（见 §6.6） |
 | `ventoy_cmd.c:4234` `vt_check_mode` | 检查 memdisk/grub2/wimboot 模式文件改名后缀 | 与分区绑定无关，保留 |
+| `ventoy_def.h:1219` `VTOY_CMD_CHECK(a)`（**实现期补发现**） | `if (33554432 != g_ventoy_disk_part_size[a]) ventoy_syscall0(exit)` —— 硬编码"分区 2 必须恰为 32MB(65536 扇区)"，`vt_list_img`（2880 行处）与 `vt_dynamic_menu`（4354 行处）调用 `VTOY_CMD_CHECK(1)`；不符即退出 grub | 该宏是除官方设备校验外的第二条 32MB 强绑定，解耦时必须一并改 |
 
 ### 4.6 上游 1.1.12 vs master 对照小结
 
@@ -225,21 +226,12 @@ grub-mkimage -v -d "$INSTALL/lib/grub/x86_64-efi" \
   --compression 'auto' $all_modules_uefi
 ```
 
-`/grub`（root 相对）在 EFI 平台上解析为"$root 上的 /grub"；grub EFI 内核在 root
-未显式设置时以加载镜像所在分区（`$cmdpath` 设备）为 root——于是
-**EFI 文件在哪，配置就在哪**。为消除平台差异，另加一个极小的嵌入配置
-（Ubuntu grubx64.efi 同款做法，`--embed` 或 `-c`）：
-
-```
-# embed.cfg —— 显式把 root 锚定到 EFI 文件所在分区
-if [ -n "$cmdpath" ]; then
-    set root=$cmdpath
-fi
-set prefix=($root)/grub
-```
-
-注意：嵌入配置是 early-startup，命令集受限；`search`/`set` 可用（Ubuntu 生产实践），
-但不要在其中调用 `configfile`/`menuentry`。
+`/grub`（root 相对）在 EFI 平台上解析为"$root 上的 /grub"。**已读码确证**
+（`grub-core/kern/main.c` 的 `grub_set_prefix_and_root`）：EFI 内核从嵌入的 prefix
+模块取设备与路径；当 prefix **不含设备部分**且固件提供了 boot location
+（`grub_machine_get_bootlocation`，即 EFI 文件所在分区）时，直接以该分区为 root
+（`if (!device && fwdevice) device = fwdevice;`）——于是 **EFI 文件在哪，配置就在哪**，
+**无需 embed.cfg**（vboot 实现为裸 `--prefix '/grub'`，QEMU 实测通过）。
 
 ### 6.3 运行期 grub.cfg 改造（★绑定②解除）
 
@@ -266,7 +258,11 @@ vt_load_part_table $vtoy_iso_disk
 其余（plugin 加载、wimboot/vhdboot 双路径查找、菜单、F2/F4/F5/F6）不变——
 `vtoy_iso_part`/`vtoy_efi_part` 是 cfg 层的单一事实来源，改赋值点即全局生效。
 
-### 6.4 C 层改造清单（★绑定③④⑤逐点解除）
+### 6.4 C 层改造清单（★绑定③④⑤逐点解除）—— 已实现
+
+> 实现状态：全部完成并实测（commit `4234fc8`）；C3 的 slot 语义见 t 表下方说明。
+> 实测补发现：除下表 C1-C7 外还有 **C8 = `VTOY_CMD_CHECK` 32MB 宏**（见 §4.5 表末行），
+> 已一并解除（改为非零检查 + 调用点切 slot 0）。
 
 | # | 位置 | 现行为 | 改造 |
 |---|---|---|---|
@@ -304,6 +300,18 @@ ESP（可已有，含 Windows/发行版引导）:
   数据盘（用户迁移成本为零）。
 - 预留带 `"VENTOY COMPATIBLE"` 串可选由一个小工具写入（复用上游写入段逻辑），
   让 C5 继续走原版校验；v0.1 直接用标记文件方案即可。
+
+**部署预生成物**（实现期补发现）：上游 `INSTALL/grub/` 目录**不含**运行时所需的
+打包文件，部署到 ESP 前必须预生成（上游由 Ventoy2Disk 安装器在部署时打包）：
+
+```bash
+tar czf menu.tar.gz -C <deploy>/INSTALL/grub/menu .     # -> ESP /grub/menu.tar.gz
+tar czf help.tar.gz -C <deploy>/INSTALL/grub/help .     # -> ESP /grub/help.tar.gz
+```
+
+`grub.cfg` 在 `ventoy_load_menu_lang_file` / F1 帮助页分别按 `$prefix/menu.tar.gz`、
+`$prefix/help.tar.gz` 取用；缺包会报 `grub_file_open failed <(vt_menu_tarfs)/menu/*.json>`
+且菜单语言失效（不影响主菜单与引导）。
 
 ### 6.6 OS 侧（引导后重定位）一致性
 
@@ -364,6 +372,20 @@ file=fat:rw:hdd0` 造 ESP，另加 1~2 个 qcow2 数据盘；串口 `-serial fil
 
 判据以串口日志 `vt_`/`ventoy_` 调试输出 + 菜单可达性为准，不依赖图形断言。
 
+### 8.1 首轮实测记录（2026-12-19，QEMU/OVMF）
+
+- 场景：T2/T3 融合——`esp.img`（GPT EF00 FAT32，hd0，含解耦版 BOOTX64.EFI
+  + /grub 全配置 + /ventoy 工具集）与 `data.img`（GPT 0700 FAT32，hd1，分区 1
+  放 `/ventoy/ventoy.json` + `dummy.iso`）。
+- 结果（serial.log 实测行）：
+  - `[VTOY]: vboot: ISO partition (hd1,1) (marker file) partno=0` —— **跨盘标记自动识别通过**
+  - 菜单标题渲染 `Ventoy 1.1.19 UEFI www.ventoy.net`；无任何
+    "NOT a standard Ventoy device" 拦截（官方校验已删）
+  - `ventoy.json` 的 `VTOY_MENU_TIMEOUT: 3` 生效（3 秒自动选单并进入
+    `Booting 'dummy.iso'` 链式流程：custom boot → UDF → ISO is Linux）
+- 曾卡点（已解）：缺 `menu.tar.gz`/`help.tar.gz` 导致 `(vt_menu_tarfs)` 打开失败；
+  无头取证需 control 里加 `vtoy_display_mode: serial`（gfxterm 在 serial-only 无输出）。
+
 ---
 
 ## 9. 风险与影响面
@@ -405,3 +427,24 @@ file=fat:rw:hdd0` 造 ESP，另加 1~2 个 qcow2 数据盘；串口 `-serial fil
 - v1.1.12 对照：`/tmp/ventoy-1.1.12`（worktree，tag dba7530）
 - vboot 仓库：`/home/wave/vboot`（`src/grub-2.04/grub-core/ventoy/`、`src/grub-2.04/install.sh`）
 - 关键代码坐标汇总：§4 各表（文件名后行号均按上述文件实测）
+
+---
+
+## 12. 实现状态（2026-12-19）
+
+| 事项 | 提交 | 状态 |
+|---|---|---|
+| 分析文档 v0.1 | `691e5a9` | ✓ |
+| §7 升级到 ventoy 1.1.19 | `f06d64c`（含 `deploy/` 部署物引入 + 构建配方登记） | ✓ 构建通过 |
+| §6 解耦（C1-C8 + 构建层 + cfg 层） | `4234fc8` | ✓ QEMU 双盘跨盘冒烟通过（§8.1） |
+| 全矩阵回归（§8 T1/T4-T8） | 未做 | 待后续 |
+| §10 开放问题定案 | — | 待用户拍板 |
+
+构建/部署关键事实（均已写入 `deploy/UPSTREAM.txt`）：
+- 构建前需把官方 grub-2.04 tarball 叠覆进 `src/grub-2.04`（补 autotools/gnulib
+  生成物，md5 `5aaca6713b47ca2456d8324a58755ac7`；vtoytoolchain 同名包与之逐字节相同）
+- 宿主机需 `autoconf automake bison flex python3 gettext(autopoint) gcc make`；
+  新 GCC（≥12）须 `--disable-werror`（mdraid1x array-bounds 假阳性）
+- ESP 部署前预生成 `menu.tar.gz`/`help.tar.gz`（§6.5 部署预生成物）
+
+> 全部提交仅落本地（`main` 领先 `origin/main` 3 个提交），未推送。
