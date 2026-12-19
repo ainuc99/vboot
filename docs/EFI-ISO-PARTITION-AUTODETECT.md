@@ -450,9 +450,18 @@ file=fat:rw:hdd0` 造 ESP，另加 1~2 个 qcow2 数据盘；串口 `-serial fil
 | §7 升级到 ventoy 1.1.19 | `f06d64c`（含 `deploy/` 部署物引入 + 构建配方登记） | ✓ 构建通过 |
 | §6 解耦（C1-C8 + 构建层 + cfg 层） | `4234fc8` | ✓ QEMU 双盘跨盘冒烟通过（§8.1） |
 | compat 语义回退（分区标记不置 YES） | `a034746` | ✓ 实测：原封 ISO 走注入路径 |
-| cpio 注入载荷离线重建链 vendored | `deploy/cpio-pack/`(本提交) | ✓ QEMU 实机链已进内核（§8.1 增补） |
+| cpio 注入载荷离线重建链 vendored | `deploy/cpio-pack/` | ✓ 官方几何对照实测全链到系统用户态 |
 | 全矩阵回归（§8 T1/T4-T8） | 未做 | 待后续 |
 | §10 开放问题定案 | — | 待用户拍板 |
+
+**决定性实测（2026-12-19，官方几何对照）**：单盘 16G usb.img（官方布局：P1 exFAT
+数据@2048 + P2 32MB FAT16 VTOYEFI 尾接；P1 放 `ventoy.json` + Ubuntu 26.04.1 ISO）
++ 解耦 BOOTX64（prefix '/grub'）+ 重建的双 cpio，零按键控制
+（`VTOY_DEFAULT_IMAGE + VTOY_MENU_TIMEOUT=1 + VTOY_SECONDARY_BOOT_MENU=0`）：
+grub 自动流到 `Booting 'Try or Install Ubuntu'` → 注入 → Ubuntu live 桌面
+（画面实测：dbus/gtk 会话激活、`apt file:/cdrom` 从注入挂起的 ISO 读包、
+`systemd type=boot` 用户态日志）。**证明 vboot 解耦链在官方几何上完整可用**；
+此前串口显示模式的 "Loading initrd" 停摆属串口模式怪癖（GUI 路径无此问题）。
 
 构建/部署关键事实（均已写入 `deploy/UPSTREAM.txt` 或 `deploy/cpio-pack/README.md`）：
 - 构建前需把官方 grub-2.04 tarball 叠覆进 `src/grub-2.04`（补 autotools/gnulib

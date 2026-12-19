@@ -44,7 +44,11 @@ cd deploy/cpio-pack && ./mkcpio.sh
   `vtchmod64: not found` → busybox 无执行位 → 全链 not found → exit 127
   （对应真实机上 arch 内核恐慌 `exitcode=0x7f00`）；打包后 `vtoytool_64 OK`、
   `vtoydump` 符号链接生成、假 initrd 交接 `HANDOVER_OK` 通过。
-- 真实机（QEMU/OVMF 双盘：ESP GPT EF00 + 数据盘 MBR FAT32）走
-  `VTOY_DEFAULT_IMAGE + VTOY_SECONDARY_BOOT_MENU=0 + monitor sendkey` 自动驱动，
-  到 arch 条目菜单后回车 → `Loading kernel / Loading initrd ...`（后续内核阶段
-  的完成态当时因 420s 窗口结束未取到最终证据）。
+- **官方几何对照（决定性）**：单盘 16G usb.img（P1 exFAT 数据@2048 + P2 32MB
+  FAT16 VTOYEFI）+ 解耦 BOOTX64 + 本目录重建的双 cpio + Ubuntu 26.04.1 ISO，
+  零按键控制（`VTOY_DEFAULT_IMAGE + VTOY_MENU_TIMEOUT=1 +
+  VTOY_SECONDARY_BOOT_MENU=0`）自动流到 `Booting 'Try or Install Ubuntu'` 并进入
+  **Ubuntu live 桌面**（画面证据：dbus/gtk 激活、`apt file:/cdrom` 读注入挂起的
+  ISO、`systemd type=boot`）。全链可用。
+- 已知怪癖：`-nographic` + `vtoy_display_mode=serial` 会在 `Loading initrd`
+  之后停摆（GUI 路径无此问题，见 `vboot-qemu-orchestration-timeout-900s`）。
