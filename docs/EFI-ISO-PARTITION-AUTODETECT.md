@@ -270,7 +270,7 @@ vt_load_part_table $vtoy_iso_disk
 | C2 | 新增命令 `vt_find_iso_part`（注册进 `ventoy_register_all_cmd`） | 无 | 遍历 `grub_disk_dev_iterate` 所有盘 → `grub_partition_iterate` 所有分区 → 每分区 `grub_fs_probe` 后检查 `/ventoy/ventoy.json`（或 vboot 标记）存在；首个命中即 `grub_env_set("vtoy_iso_part","(hdX,N)")`、`vtoy_iso_disk=hdX`、`vtoy_iso_fs`。可选支持多盘/多命中时弹选择菜单（v1 先只取第一个） |
 | C3 | `ventoy_load_part_table`（5074-5117） | 打开 `(disk,1)` 触发官方校验；`g_ventoy_disk_part_size[0..1]` 固定 P1/P2 | 删掉官方校验调用；`part_size` 改为动态记录"ISO 分区大小 + EFI 分区大小"（由 cfg 按 `vtoy_iso_disk`/`vtoy_efi_part` 传入）；参数 `diskname` 改接 `vtoy_iso_disk` |
 | C4 | `ventoy_vlnk_iterate_partition`（1660-1672） | 跳过 `number < 2` 且盘签名匹配的分区 | 改为跳过"当前 `vtoy_iso_part`/`vtoy_efi_part` 实际分区"（比较 `partition->number` 与两分区号，不再用 1/2 常数） |
-| C5 | `ventoy_cmd_check_compatible`（1472-1532） | 读预留带 `"VENTOY COMPATIBLE"` 版本串 | 保留但放宽：改为"存在标记文件 `/ventoy/ventoy.json`（或 vboot 标记）即置 `ventoy_compatible=YES`"；或保留预留带检查并接受 vboot 部署脚本自己写该串（见 §6.5）。**不要恒 NO**——那会把全部 ISO 逼进注入式路径，丢掉 Native 兼容模式 |
+| C5 | `ventoy_cmd_check_compatible`（1472-1532） | 读预留带 `"VENTOY COMPATIBLE"` 版本串 | **保持原语义**（v0.1 曾提出"分区标记即 YES"，实测推理后被否，`a034746` 回退）：`YES` 表示 **ISO 本身** ventoy 兼容（含 `ventoy.dat` 或内嵌串），此时可直接启动 ISO 原生条目；原封 ISO 恒为 `NO`，走 `ventoy_unix.cpio` 注入路径（shim 全部从 `vtoy_path`/`vtoy_efi_part` = ESP 取，解耦布局已齐备）。**分区级标记不能替代 ISO 侧标记**——错置 YES 会让原封 ISO 跳过 initrd 注入、initramfs 阶段找不到 ISO |
 | C6 | `ventoy_get_disk_guid`（3050）、`ventoy_fill_os_param`（3211/3246）、`ventoy_unix.c:1050-1052`、`ventoy_windows.c` 同类 | 盘 GUID/签名取 `g_ventoy_part_info`（即 `vt_load_part_table` 传入盘） | 不需要改代码——只要 C3 保证 `g_ventoy_part_info` 是 **ISO 分区所在盘**的分区表，衍生字段自动正确（见 §6.6） |
 | C7 | `ventoy_load_efiboot_template`（500） | `%s/ventoy/ventoy_efiboot.img.xz` 用 `vtoy_efi_part` | 不变（cfg 已把 `vtoy_efi_part` 指向真实 EFI 分区） |
 
@@ -302,16 +302,27 @@ ESP（可已有，含 Windows/发行版引导）:
   让 C5 继续走原版校验；v0.1 直接用标记文件方案即可。
 
 **部署预生成物**（实现期补发现）：上游 `INSTALL/grub/` 目录**不含**运行时所需的
-打包文件，部署到 ESP 前必须预生成（上游由 Ventoy2Disk 安装器在部署时打包）：
+打包文件，部署到 ESP 前必须准备（上游由 Ventoy2Disk 安装器在部署时打包/带入）：
 
 ```bash
 tar czf menu.tar.gz -C <deploy>/INSTALL/grub/menu .     # -> ESP /grub/menu.tar.gz
 tar czf help.tar.gz -C <deploy>/INSTALL/grub/help .     # -> ESP /grub/help.tar.gz
+# ventoy.cpio / ventoy_x86.cpio：注射路径 initrd 载荷（compat=NO 的 Linux
+#   引导必需，缺失报 Can't open file .../ventoy.cpio + chain empty）。
+#   两者都不是上游 git 内容，也不是发布包里的文件——上游打包管线生成。
+#   本仓库已把重建所需全部上游物 vendored 进 deploy/cpio-pack/
+#   （IMG/cpio、IMG/cpio_x86、BUSYBOX、预编译工具集），一键重建：
+cd deploy/cpio-pack && ./mkcpio.sh        # -> ../INSTALL/ventoy/{ventoy,ventoy_x86}.cpio
 ```
 
 `grub.cfg` 在 `ventoy_load_menu_lang_file` / F1 帮助页分别按 `$prefix/menu.tar.gz`、
 `$prefix/help.tar.gz` 取用；缺包会报 `grub_file_open failed <(vt_menu_tarfs)/menu/*.json>`
-且菜单语言失效（不影响主菜单与引导）。
+且菜单语言失效（不影响主菜单与引导）。`ventoy.cpio`/`ventoy_x86.cpio` 缺失则选
+ISO 启动时报 `Can't open file <ESP>/ventoy/ventoy.cpio` → `ventoy not ready` →
+chain empty。另外注意 x86 包必须带全套工具（vtoytool→vtoydump、vtchmod、dmsetup
+等），缺 `vtchmod64` 会让注入 initramfs 的 busybox 无执行位，最终 arch 内核恐慌
+`Attempted to kill init! exitcode=0x00007f00`（127=命令未找到）；缺 `vtoytool`
+则报 `vtoydump: not found`。差分清单见 `deploy/cpio-pack/README.md`。
 
 ### 6.6 OS 侧（引导后重定位）一致性
 
@@ -368,7 +379,7 @@ file=fat:rw:hdd0` 造 ESP，另加 1~2 个 qcow2 数据盘；串口 `-serial fil
 | T5 | ISO 分区标记缺失 | 按失败路径停住提示，不卡死 |
 | T6 | 多盘多标记 | v1 取第一个匹配（或菜单，若实现） |
 | T7 | 冒烟集：Windows ISO（wimboot）、Linux ISO（G1/G2）、vlnk、F2 浏览器、checksum、主题 | 全功能无回归 |
-| T8 | `ventoy_compatible` 语义：标记方案下 Native 兼容模式可用 | ISO 内 Ventoy 兼容镜像直接启动 |
+| T8 | `ventoy_compatible` 语义：原封 ISO 走注入路径（NO）、VentoyWeb 处理过的 ISO 走直启（YES） | 两类 ISO 各自启动成功 |
 
 判据以串口日志 `vt_`/`ventoy_` 调试输出 + 菜单可达性为准，不依赖图形断言。
 
@@ -390,9 +401,10 @@ file=fat:rw:hdd0` 造 ESP，另加 1~2 个 qcow2 数据盘；串口 `-serial fil
 
 ## 9. 风险与影响面
 
-1. **`ventoy_compatible` 语义**（C5）：删校验容易把 Native 模式整体退化成注入式，
-   必须用标记文件方案把 `compatible` 置 YES，否则 Windows/Linux 部分 ISO 变慢或走
-   兜底路径。回归 T8 专项覆盖。
+1. **`ventoy_compatible` 语义**（C5，v0.2 已修正回退 `a034746`）：`YES` 只由 **ISO 内**
+   标记授予（ventoy.dat/内嵌串），表示可直启该 ISO 原生条目；原封 ISO 恒 `NO` 走
+   `ventoy_unix.cpio` 注入。v0.1 曾提出"分区标记置 YES"——已证错：错置 YES 会让
+   原封 ISO 跳过 initrd 注入、initramfs 期找不到 ISO。回归 T8 专项覆盖。
 2. **vlnk 跨盘解析**：vlnk 按"盘签名 + 分区偏移"定位；共享 ESP + 异盘 ISO 时 vlnk
    目标盘与启动盘不同，`g_vlnk_part_list` 已全盘枚举（1674 行起
    `ventoy_vlnk_iterate_disk` 遍历所有盘），C4 改完后天然支持，但需 T7 专项验证。
@@ -437,14 +449,24 @@ file=fat:rw:hdd0` 造 ESP，另加 1~2 个 qcow2 数据盘；串口 `-serial fil
 | 分析文档 v0.1 | `691e5a9` | ✓ |
 | §7 升级到 ventoy 1.1.19 | `f06d64c`（含 `deploy/` 部署物引入 + 构建配方登记） | ✓ 构建通过 |
 | §6 解耦（C1-C8 + 构建层 + cfg 层） | `4234fc8` | ✓ QEMU 双盘跨盘冒烟通过（§8.1） |
+| compat 语义回退（分区标记不置 YES） | `a034746` | ✓ 实测：原封 ISO 走注入路径 |
+| cpio 注入载荷离线重建链 vendored | `deploy/cpio-pack/`(本提交) | ✓ QEMU 实机链已进内核（§8.1 增补） |
 | 全矩阵回归（§8 T1/T4-T8） | 未做 | 待后续 |
 | §10 开放问题定案 | — | 待用户拍板 |
 
-构建/部署关键事实（均已写入 `deploy/UPSTREAM.txt`）：
+构建/部署关键事实（均已写入 `deploy/UPSTREAM.txt` 或 `deploy/cpio-pack/README.md`）：
 - 构建前需把官方 grub-2.04 tarball 叠覆进 `src/grub-2.04`（补 autotools/gnulib
   生成物，md5 `5aaca6713b47ca2456d8324a58755ac7`；vtoytoolchain 同名包与之逐字节相同）
 - 宿主机需 `autoconf automake bison flex python3 gettext(autopoint) gcc make`；
   新 GCC（≥12）须 `--disable-werror`（mdraid1x array-bounds 假阳性）
-- ESP 部署前预生成 `menu.tar.gz`/`help.tar.gz`（§6.5 部署预生成物）
+- ESP 部署前预生成 `menu.tar.gz`/`help.tar.gz`（§6.5）；注入双 cpio 走
+  `deploy/cpio-pack/mkcpio.sh`（vtchmod 自建 + 上游预编译工具集）
 
-> 全部提交仅落本地（`main` 领先 `origin/main` 3 个提交），未推送。
+实测链（2026-12-19，arch ISO，后续步骤续验）：
+- 宿主机 chroot 模拟注入链：补 vtchmod/vtoytool 后 `vtoytool_64 OK` +
+  `vtoydump` 链接 + 假 initrd 交接通过（补前 exit 127 复现用户内核恐慌）；
+- QEMU 实机：ESP(GPT EF00)/数据盘(MBR FAT32) 双盘 → 主菜单自动选 ISO → 二级菜单
+  RET（monitor sendkey）→ `Loading kernel / Loading initrd`（内核阶段 420s 窗口
+  未取完证，900s 续验轮次在跑）。
+
+> 全部提交仅落本地（`main` 领先 `origin/main` 若干提交），未推送。
