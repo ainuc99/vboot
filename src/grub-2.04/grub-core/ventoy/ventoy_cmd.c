@@ -52,13 +52,6 @@
 
 GRUB_MOD_LICENSE ("GPLv3+");
 
-static grub_uint8_t g_check_mbr_data[] = {
-    0xEB, 0x63, 0x90, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x56, 0x54, 0x00, 0x47, 0x65, 0x00, 0x48, 0x44, 0x00, 0x52, 0x64, 0x00, 0x20, 0x45, 0x72, 0x0D,
-};
-
 initrd_info *g_initrd_img_list = NULL;
 initrd_info *g_initrd_img_tail = NULL;
 int g_initrd_img_count = 0;
@@ -529,179 +522,6 @@ static int ventoy_load_efiboot_template(char **buf, int *datalen, int *direntoff
     *direntoff = offset + 2;
 
     return 0;
-}
-
-static int ventoy_set_check_result(int ret, const char *msg)
-{
-    char buf[32];
-
-    grub_snprintf(buf, sizeof(buf), "%d", (ret & 0x7FFF));
-    grub_env_set("VTOY_CHKDEV_RESULT_STRING", buf);
-    grub_env_export("VTOY_CHKDEV_RESULT_STRING");
-
-    if (ret)
-    {
-        grub_cls();
-        grub_printf(VTOY_WARNING"\n");
-        grub_printf(VTOY_WARNING"\n");
-        grub_printf(VTOY_WARNING"\n\n\n");
-
-        grub_printf("This is NOT a standard Ventoy device and is NOT supported (%d).\n", ret);
-        grub_printf("Error message: <%s>\n\n", msg);
-        grub_printf("You should follow the instructions in https://www.ventoy.net to use Ventoy.\n");
-        grub_refresh();
-    }
-
-    return ret;
-}
-
-static int ventoy_check_official_device(grub_device_t dev)
-{
-    int workaround = 0;
-    grub_file_t file;
-    grub_uint64_t offset;
-    char devname[64];
-    grub_fs_t fs;
-    grub_uint8_t mbr[512];
-    grub_disk_t disk;
-    grub_device_t dev2;
-    char *label = NULL;
-    struct grub_partition *partition;
-
-    if (dev->disk == NULL || dev->disk->partition == NULL)
-    {
-        return ventoy_set_check_result(1 | 0x1000, "Internal Error");
-    }
-
-    if (0 == ventoy_check_file_exist("(%s,2)/ventoy/ventoy.cpio", dev->disk->name) ||
-        0 == ventoy_check_file_exist("(%s,2)/grub/localboot.cfg", dev->disk->name) ||
-        0 == ventoy_check_file_exist("(%s,2)/tool/mount.exfat-fuse_aarch64", dev->disk->name))
-    {
-        #ifndef GRUB_MACHINE_EFI
-        if (0 == ventoy_check_file_exist("(ventoydisk)/ventoy/ventoy.cpio", dev->disk->name))
-        {
-            return ventoy_set_check_result(2 | 0x1000, "File ventoy/ventoy.cpio missing in VTOYEFI partition");
-        }
-        else if (0 == ventoy_check_file_exist("(ventoydisk)/grub/localboot.cfg", dev->disk->name))
-        {
-            return ventoy_set_check_result(2 | 0x1000, "File grub/localboot.cfg missing in VTOYEFI partition");
-        }
-        else if (0 == ventoy_check_file_exist("(ventoydisk)/tool/mount.exfat-fuse_aarch64", dev->disk->name))
-        {
-            return ventoy_set_check_result(2 | 0x1000, "File tool/mount.exfat-fuse_aarch64 missing in VTOYEFI partition");
-        }
-        else
-        {
-            workaround = 1;
-        }
-        #endif
-    }
-
-    /* We must have partition 2 */
-    if (workaround)
-    {
-        file = ventoy_grub_file_open(VENTOY_FILE_TYPE, "%s", "(ventoydisk)/ventoy/ventoy.cpio");
-    }
-    else
-    {
-        file = ventoy_grub_file_open(VENTOY_FILE_TYPE, "(%s,2)/ventoy/ventoy.cpio", dev->disk->name);
-    }
-    if (!file)
-    {
-        return ventoy_set_check_result(3 | 0x1000, "File ventoy/ventoy.cpio open failed in VTOYEFI partition");
-    }
-
-    if (NULL == grub_strstr(file->fs->name, "fat"))
-    {
-        grub_file_close(file);
-        return ventoy_set_check_result(4 | 0x1000, "VTOYEFI partition is not FAT filesystem");
-    }
-
-    partition = dev->disk->partition;
-    if (partition->number != 0 || partition->start != 2048)
-    {
-        return ventoy_set_check_result(5, "Ventoy partition is not start at 1MB");
-    }
-
-    if (workaround)
-    {
-        if (grub_strncmp(g_ventoy_part_info->Head.Signature, "EFI PART", 8) == 0)
-        {
-            ventoy_gpt_part_tbl *PartTbl = g_ventoy_part_info->PartTbl;
-            if (PartTbl[1].StartLBA != PartTbl[0].LastLBA + 1 ||
-                (PartTbl[1].LastLBA + 1 - PartTbl[1].StartLBA) != 65536)
-            {
-                grub_file_close(file);
-                return ventoy_set_check_result(6, "Disk partition layout check failed.");
-            }
-        }
-        else
-        {
-            ventoy_part_table *PartTbl = g_ventoy_part_info->MBR.PartTbl;
-            if (PartTbl[1].StartSectorId != PartTbl[0].StartSectorId + PartTbl[0].SectorCount ||
-                PartTbl[1].SectorCount != 65536)
-            {
-                grub_file_close(file);
-                return ventoy_set_check_result(6, "Disk partition layout check failed.");
-            }
-        }
-    }
-    else
-    {
-        offset = partition->start + partition->len;
-        partition = file->device->disk->partition;
-        if ((partition->number != 1) || (partition->len != 65536) || (offset != partition->start))
-        {
-            grub_file_close(file);
-            return ventoy_set_check_result(7, "Disk partition layout check failed.");
-        }
-    }
-
-    grub_file_close(file);
-
-    if (workaround == 0)
-    {
-        grub_snprintf(devname, sizeof(devname), "%s,2", dev->disk->name);
-        dev2 = grub_device_open(devname);
-        if (!dev2)
-        {
-            return ventoy_set_check_result(8, "Disk open failed");
-        }
-
-        fs = grub_fs_probe(dev2);
-        if (!fs)
-        {
-            grub_device_close(dev2);
-            return ventoy_set_check_result(9, "FS probe failed");
-        }
-
-        fs->fs_label(dev2, &label);
-        if ((!label) || grub_strncmp("VTOYEFI", label, 7))
-        {
-            grub_device_close(dev2);
-            return ventoy_set_check_result(10, "Partition name is not VTOYEFI");
-        }
-
-        grub_device_close(dev2);
-    }
-
-    /* MBR check */
-    disk = grub_disk_open(dev->disk->name);
-    if (!disk)
-    {
-        return ventoy_set_check_result(11, "Disk open failed");
-    }
-
-    grub_memset(mbr, 0, 512);
-    grub_disk_read(disk, 0, 0, 512, mbr);
-    grub_disk_close(disk);
-
-    if (grub_memcmp(g_check_mbr_data, mbr, 0x30) || grub_memcmp(g_check_mbr_data + 0x30, mbr + 0x190, 16))
-    {
-        return ventoy_set_check_result(12, "MBR check failed");
-    }
-
-    return ventoy_set_check_result(0, NULL);
 }
 
 static int ventoy_check_ignore_flag(const char *filename, const struct grub_dirhook_info *info, void *data)
@@ -1559,7 +1379,88 @@ static grub_err_t ventoy_cmd_check_compatible(grub_extcmd_context_t ctxt, int ar
         debug("failed to open disk <%s>\n", buf);
     }
 
+    /* vboot: a marker-file data partition counts as compatible */
+    if (ventoy_get_env("vtoy_iso_part"))
+    {
+        if (ventoy_check_file_exist("%s/ventoy/ventoy.json", ventoy_get_env("vtoy_iso_part")) ||
+            ventoy_check_file_exist("%s/vboot/vboot.json", ventoy_get_env("vtoy_iso_part")))
+        {
+            debug("marker file exist, ventoy_compatible YES\n");
+            grub_env_set("ventoy_compatible", "YES");
+            VENTOY_CMD_RETURN(GRUB_ERR_NONE);
+        }
+    }
+
     grub_env_set("ventoy_compatible", "NO");
+    VENTOY_CMD_RETURN(GRUB_ERR_NONE);
+}
+
+/* vboot: auto-detected ISO partition (0-based partition index) */
+static int g_vtoy_iso_part_no = -1;
+static char g_vtoy_iso_disk_name[64];
+
+static int ventoy_find_iso_iterate_part(struct grub_disk *disk, const grub_partition_t partition, void *data)
+{
+    int *found = (int *)data;
+
+    if (ventoy_check_file_exist("(%s,%d)/ventoy/ventoy.json", disk->name, partition->number + 1) ||
+        ventoy_check_file_exist("(%s,%d)/vboot/vboot.json", disk->name, partition->number + 1))
+    {
+        char device[64];
+
+        g_vtoy_iso_part_no = partition->number;
+        grub_snprintf(g_vtoy_iso_disk_name, sizeof(g_vtoy_iso_disk_name), "%s", disk->name);
+        grub_snprintf(device, sizeof(device), "(%s,%d)", disk->name, partition->number + 1);
+
+        ventoy_set_env("vtoy_iso_part", device);
+        ventoy_set_env("vtoy_iso_disk", g_vtoy_iso_disk_name);
+
+        debug("vboot: ISO partition %s (marker file) partno=%d\n", device, g_vtoy_iso_part_no);
+
+        *found = 1;
+        return 1; /* stop partition iteration */
+    }
+
+    return 0;
+}
+
+static int ventoy_find_iso_iterate_disk(const char *name, void *data)
+{
+    int *found = (int *)data;
+    grub_disk_t disk;
+
+    if (*found)
+    {
+        return 1; /* stop disk iteration */
+    }
+
+    disk = grub_disk_open(name);
+    if (disk)
+    {
+        grub_partition_iterate(disk, ventoy_find_iso_iterate_part, data);
+        grub_disk_close(disk);
+    }
+
+    return (*found) ? 1 : 0;
+}
+
+static grub_err_t ventoy_cmd_find_iso_part(grub_extcmd_context_t ctxt, int argc, char **args)
+{
+    int found = 0;
+
+    (void)ctxt;
+    (void)argc;
+    (void)args;
+
+    g_vtoy_iso_part_no = -1;
+
+    grub_disk_dev_iterate(ventoy_find_iso_iterate_disk, &found);
+    if (found == 0)
+    {
+        grub_env_unset("vtoy_iso_part");
+        grub_env_unset("vtoy_iso_disk");
+    }
+
     VENTOY_CMD_RETURN(GRUB_ERR_NONE);
 }
 
@@ -1686,9 +1587,9 @@ static int ventoy_vlnk_iterate_partition(struct grub_disk *disk, const grub_part
     grub_uint32_t SelfSig;
     grub_uint32_t *pSig = (grub_uint32_t *)data;
 
-    /* skip Ventoy partition 1/2 */
+    /* vboot: skip the auto-detected ISO partition itself */
     grub_memcpy(&SelfSig, g_ventoy_part_info->MBR.BootCode + 0x1b8, 4);
-    if (partition->number < 2 && SelfSig == *pSig)
+    if (SelfSig == *pSig && partition->number == g_vtoy_iso_part_no)
     {
         return 0;
     }
@@ -2877,7 +2778,7 @@ static grub_err_t ventoy_cmd_list_img(grub_extcmd_context_t ctxt, int argc, char
         return grub_error(GRUB_ERR_BAD_ARGUMENT, "Must clear image before list");
     }
 
-    VTOY_CMD_CHECK(1);
+    VTOY_CMD_CHECK(0);
 
     g_enumerate_time_checked  = 0;
     g_enumerate_start_time_ms = grub_get_time_ms();
@@ -4351,7 +4252,7 @@ static grub_err_t ventoy_cmd_dynamic_menu(grub_extcmd_context_t ctxt, int argc, 
         return 0;
     }
 
-    VTOY_CMD_CHECK(1);
+    VTOY_CMD_CHECK(0);
 
     if (args[0][0] == '0')
     {
@@ -5096,10 +4997,7 @@ end:
 
 int ventoy_load_part_table(const char *diskname)
 {
-    char name[64];
-    int ret;
     grub_disk_t disk;
-    grub_device_t dev;
 
     g_ventoy_part_info = grub_zalloc(sizeof(ventoy_gpt_info));
     if (!g_ventoy_part_info)
@@ -5121,22 +5019,10 @@ int ventoy_load_part_table(const char *diskname)
     grub_disk_read(disk, 0, 0, sizeof(ventoy_gpt_info), g_ventoy_part_info);
     grub_disk_close(disk);
 
-    grub_snprintf(name, sizeof(name), "%s,1", diskname);
-    dev = grub_device_open(name);
-    if (dev)
-    {
-        /* Check for official Ventoy device */
-        ret = ventoy_check_official_device(dev);
-        grub_device_close(dev);
-
-        if (ret)
-        {
-            return 1;
-        }
-    }
-
-    g_ventoy_disk_part_size[0] = ventoy_get_vtoy_partsize(0);
-    g_ventoy_disk_part_size[1] = ventoy_get_vtoy_partsize(1);
+    /* vboot: no official-device layout check; slot 0 tracks the
+       auto-detected ISO partition size instead of fixed partition 1. */
+    g_ventoy_disk_part_size[0] = (g_vtoy_iso_part_no >= 0) ? ventoy_get_vtoy_partsize(g_vtoy_iso_part_no) : 0;
+    g_ventoy_disk_part_size[1] = 0;
 
     return 0;
 }
@@ -5209,8 +5095,8 @@ static grub_err_t ventoy_cmd_load_part_table(grub_extcmd_context_t ctxt, int arg
         ventoy_prompt_end();
     }
 
-    g_ventoy_disk_part_size[0] = ventoy_get_vtoy_partsize(0);
-    g_ventoy_disk_part_size[1] = ventoy_get_vtoy_partsize(1);
+    g_ventoy_disk_part_size[0] = (g_vtoy_iso_part_no >= 0) ? ventoy_get_vtoy_partsize(g_vtoy_iso_part_no) : 0;
+    g_ventoy_disk_part_size[1] = 0;
 
     return 0;
 }
@@ -7015,6 +6901,7 @@ static cmd_para ventoy_cmds[] =
     { "vtbreak", ventoy_cmd_break, 0, NULL, "{level}",   "set debug break",    NULL },
     { "vt_cmp",   ventoy_cmd_cmp, 0, NULL, "{Int1} { eq|ne|gt|lt|ge|le } {Int2}", "Comare two integers", NULL },
     { "vt_device", ventoy_cmd_device, 0, NULL, "path var", "", NULL },
+    { "vt_find_iso_part", ventoy_cmd_find_iso_part, 0, NULL, "", "auto-detect vboot ISO partition by marker file", NULL },
     { "vt_check_compatible",   ventoy_cmd_check_compatible, 0, NULL, "", "", NULL },
     { "vt_list_img", ventoy_cmd_list_img, 0, NULL, "{device} {cntvar}", "find all iso file in device", NULL },
     { "vt_clear_img", ventoy_cmd_clear_img, 0, NULL, "", "clear image list", NULL },
