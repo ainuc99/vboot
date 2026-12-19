@@ -1379,18 +1379,11 @@ static grub_err_t ventoy_cmd_check_compatible(grub_extcmd_context_t ctxt, int ar
         debug("failed to open disk <%s>\n", buf);
     }
 
-    /* vboot: a marker-file data partition counts as compatible */
-    if (ventoy_get_env("vtoy_iso_part"))
-    {
-        if (ventoy_check_file_exist("%s/ventoy/ventoy.json", ventoy_get_env("vtoy_iso_part")) ||
-            ventoy_check_file_exist("%s/vboot/vboot.json", ventoy_get_env("vtoy_iso_part")))
-        {
-            debug("marker file exist, ventoy_compatible YES\n");
-            grub_env_set("ventoy_compatible", "YES");
-            VENTOY_CMD_RETURN(GRUB_ERR_NONE);
-        }
-    }
-
+    /* Upstream semantics kept: YES only when the ISO itself is ventoy
+       compatible (ventoy.dat / embedded string) so that injected ventoy
+       boot takes the direct path; a plain marker file on the partition
+       cannot replace ISO-side compatibility, otherwise stock ISOs would
+       wrongly skip the initrd hook injection. */
     grub_env_set("ventoy_compatible", "NO");
     VENTOY_CMD_RETURN(GRUB_ERR_NONE);
 }
