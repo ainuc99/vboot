@@ -23,6 +23,8 @@
 #include <grub/command.h>
 #include <grub/i18n.h>
 
+static grub_uint8_t g_font_lock = 0;
+
 static grub_err_t
 loadfont_command (grub_command_t cmd __attribute__ ((unused)),
 		  int argc,
@@ -30,6 +32,8 @@ loadfont_command (grub_command_t cmd __attribute__ ((unused)),
 {
   if (argc == 0)
     return grub_error (GRUB_ERR_BAD_ARGUMENT, N_("filename expected"));
+
+  if (g_font_lock) return 0;
 
   while (argc--)
     if (grub_font_load (*args++) == 0)
@@ -59,7 +63,24 @@ lsfonts_command (grub_command_t cmd __attribute__ ((unused)),
   return GRUB_ERR_NONE;
 }
 
-static grub_command_t cmd_loadfont, cmd_lsfonts;
+static grub_err_t
+lockfont_command (grub_command_t cmd __attribute__ ((unused)),
+                 int argc __attribute__ ((unused)),
+                 char **args __attribute__ ((unused)))
+{
+  if (args[0] && args[0][0] == '1')
+  {
+    g_font_lock = 1;
+  }
+  else
+  {
+    g_font_lock = 0;
+  }
+
+  return GRUB_ERR_NONE;
+}
+
+static grub_command_t cmd_loadfont, cmd_lsfonts, cmd_lockfont;
 
 #if defined (GRUB_MACHINE_MIPS_LOONGSON) || defined (GRUB_MACHINE_COREBOOT)
 void grub_font_init (void)
@@ -76,6 +97,9 @@ GRUB_MOD_INIT(font)
   cmd_lsfonts =
     grub_register_command ("lsfonts", lsfonts_command,
 			   0, N_("List the loaded fonts."));
+  cmd_lockfont =
+    grub_register_command ("lockfont", lockfont_command,
+			   0, N_("Lock fonts."));
 }
 
 #if defined (GRUB_MACHINE_MIPS_LOONGSON) || defined (GRUB_MACHINE_COREBOOT)
@@ -89,4 +113,5 @@ GRUB_MOD_FINI(font)
 
   grub_unregister_command (cmd_loadfont);
   grub_unregister_command (cmd_lsfonts);
+  grub_unregister_command (cmd_lockfont);
 }

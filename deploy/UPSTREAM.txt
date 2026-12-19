@@ -1,0 +1,28 @@
+vboot vendored/deploy baseline
+------------------------------
+Upstream repo : https://github.com/ventoy/Ventoy
+Upstream ref  : master (a54d7d2, "Fix the grub build issue")
+VENTOY_VERSION: 1.1.19 (INSTALL/grub/grub.cfg)
+Sync date    : 2026-12-19
+Layout:
+  deploy/INSTALL/{grub,ventoy,EFI}  <- upstream INSTALL/{grub,ventoy,EFI}
+  deploy/buildgrub.sh               <- upstream GRUB2/buildgrub.sh
+  src/grub-2.04                     <- pristine grub-2.04 + GRUB2/MOD_SRC/grub-2.04 overlay
+Build recipe (upstream): tar -xf grub-2.04.tar.xz -> cp -a MOD_SRC/grub-2.04 . ->
+  ./autogen.sh -> ./configure <arch> -> make -> sh install.sh <arch>
+
+Build prerequisites (this repo):
+  - src/grub-2.04 is committed as the *git snapshot* shape (no autotools/gnulib
+    generated files; grub's own .gitignore excludes them). Before ./autogen.sh
+    a one-time overlay of the official grub-2.04 release tarball is required,
+    exactly like upstream CI downloads grub-2.04.tar.xz:
+        curl -sSL -o /tmp/grub-2.04.tar.xz https://ftp.gnu.org/gnu/grub/grub-2.04.tar.xz
+        tar -xf /tmp/grub-2.04.tar.xz -C /tmp && \
+        cp -a /tmp/grub-2.04/. src/grub-2.04/
+      (md5 5aaca6713b47ca2456d8324a58755ac7; the tarball ships the gnulib import
+       results under grub-core/lib/gnulib so ./autogen.sh works offline)
+    then follow the README build commands. Generated files stay untracked.
+  - Host tools: autoconf automake bison flex python3 gettext(autopoint) gcc make
+  - Modern GCC (>=12) trips a false-positive array-bounds warning in pristine
+    mdraid1x_linux.c under -Werror; configure with --disable-werror
+    (vendor recipe: ./configure --with-platform=efi --disable-werror)

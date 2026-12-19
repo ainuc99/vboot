@@ -25,6 +25,8 @@
 
 GRUB_MOD_LICENSE ("GPLv3+");
 
+static grub_uint8_t g_terminal_lock = 0;
+
 struct grub_term_autoload *grub_term_input_autoload = NULL;
 struct grub_term_autoload *grub_term_output_autoload = NULL;
 
@@ -199,9 +201,9 @@ handle_command (int argc, char **args, struct abstract_terminal **enabled,
 
          grub_list_remove (GRUB_AS_LIST (term));
          grub_list_push (GRUB_AS_LIST_P (enabled), GRUB_AS_LIST (term));
-       }       
+       }
     }
-  
+
   {
     struct abstract_terminal *next;
     for (term = *enabled; term; term = next)
@@ -229,6 +231,21 @@ handle_command (int argc, char **args, struct abstract_terminal **enabled,
 }
 
 static grub_err_t
+grub_cmd_terminal_lock (grub_command_t cmd __attribute__ ((unused)),
+			 int argc, char **args)
+{
+    (void)argc;
+    (void)args;
+
+    if (args[0] && args[0][0] == '1')
+        g_terminal_lock = 1;
+    else
+        g_terminal_lock = 0;
+
+    return 0;
+}
+
+static grub_err_t
 grub_cmd_terminal_input (grub_command_t cmd __attribute__ ((unused)),
 			 int argc, char **args)
 {
@@ -237,6 +254,9 @@ grub_cmd_terminal_input (grub_command_t cmd __attribute__ ((unused)),
   (void) GRUB_FIELD_MATCH (grub_term_inputs, struct abstract_terminal *, name);
   (void) GRUB_FIELD_MATCH (grub_term_inputs, struct abstract_terminal *, init);
   (void) GRUB_FIELD_MATCH (grub_term_inputs, struct abstract_terminal *, fini);
+
+  if (g_terminal_lock) return 0;
+
   return handle_command (argc, args,
 			 (struct abstract_terminal **) (void *) &grub_term_inputs,
 			 (struct abstract_terminal **) (void *) &grub_term_inputs_disabled,
@@ -254,6 +274,9 @@ grub_cmd_terminal_output (grub_command_t cmd __attribute__ ((unused)),
   (void) GRUB_FIELD_MATCH (grub_term_outputs, struct abstract_terminal *, name);
   (void) GRUB_FIELD_MATCH (grub_term_outputs, struct abstract_terminal *, init);
   (void) GRUB_FIELD_MATCH (grub_term_outputs, struct abstract_terminal *, fini);
+
+  if (g_terminal_lock) return 0;
+
   return handle_command (argc, args,
 			 (struct abstract_terminal **) (void *) &grub_term_outputs,
 			 (struct abstract_terminal **) (void *) &grub_term_outputs_disabled,
@@ -262,10 +285,14 @@ grub_cmd_terminal_output (grub_command_t cmd __attribute__ ((unused)),
 			 N_ ("Available output terminals:"));
 }
 
-static grub_command_t cmd_terminal_input, cmd_terminal_output;
+static grub_command_t cmd_terminal_input, cmd_terminal_output, cmd_lock_terminal;
 
 GRUB_MOD_INIT(terminal)
 {
+  cmd_lock_terminal =
+    grub_register_command ("terminal_lock", grub_cmd_terminal_lock,
+			   0, N_("lock terminal."));
+
   cmd_terminal_input =
     grub_register_command ("terminal_input", grub_cmd_terminal_input,
 			   N_("[--append|--remove] "
@@ -280,6 +307,7 @@ GRUB_MOD_INIT(terminal)
 
 GRUB_MOD_FINI(terminal)
 {
+  grub_unregister_command (cmd_lock_terminal);
   grub_unregister_command (cmd_terminal_input);
   grub_unregister_command (cmd_terminal_output);
 }
